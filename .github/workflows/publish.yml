@@ -16,24 +16,54 @@ jobs:
           ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
           PLACE_ID: ${{ secrets.PLACE_ID }}
         run: |
-          echo "PLACE_ID length: ${#PLACE_ID}"
-          CODE=$(curl -sS -o resp.txt -w "%{http_code}" -X PATCH \
-            "https://apis.roblox.com/assets/v1/assets/${PLACE_ID}" \
-            -H "x-api-key: ${ROBLOX_API_KEY}" \
-            --form "request={\"assetId\": ${PLACE_ID}, \"assetType\": \"Place\", \"published\": true}" \
-            --form "fileContent=@night_daisy_field.rbxlx;type=application/xml")
-          echo "HTTP $CODE"
-          cat resp.txt
+          publish() {
+            F="$1"
+            CODE=$(curl -sS -o resp.txt -w "%{http_code}" -X PATCH \
+              "https://apis.roblox.com/assets/v1/assets/${PLACE_ID}" \
+              -H "x-api-key: ${ROBLOX_API_KEY}" \
+              --form "request={\"assetId\": ${PLACE_ID}, \"assetType\": \"Place\", \"published\": true}" \
+              --form "fileContent=@${F};type=application/xml")
+            echo "HTTP $CODE"
+            cat resp.txt
+            echo
+            [ "$CODE" = "200" ] || return 1
+            OP=$(sed -n 's/.*"path": *"operations\/\([^"]*\)".*/\1/p' resp.txt)
+            for i in $(seq 1 20); do
+              sleep 3
+              R=$(curl -sS "https://apis.roblox.com/assets/v1/operations/${OP}" -H "x-api-key: ${ROBLOX_API_KEY}")
+              if echo "$R" | grep -q '"done": *true'; then
+                echo "$R"
+                if echo "$R" | grep -q '"error"'; then return 1; fi
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          echo "=== FILE INFO ==="
+          ls -l night_daisy_field.rbxlx
+          md5sum night_daisy_field.rbxlx
+          head -c 300 night_daisy_field.rbxlx
           echo
-          [ "$CODE" = "200" ] || exit 1
-          OP=$(sed -n 's/.*"path": *"operations\/\([^"]*\)".*/\1/p' resp.txt)
-          for i in $(seq 1 20); do
-            sleep 3
-            R=$(curl -sS "https://apis.roblox.com/assets/v1/operations/${OP}" -H "x-api-key: ${ROBLOX_API_KEY}")
-            echo "$R"
-            if echo "$R" | grep -q '"done": *true'; then
-              echo "$R" | grep -q '"error"' && exit 1
-              exit 0
-            fi
-          done
+          echo "=== MAIN FILE ==="
+          if publish night_daisy_field.rbxlx; then
+            echo "MAIN FILE PUBLISHED OK"
+            exit 0
+          fi
+
+          echo "=== MAIN FAILED, TRYING MINIMAL TEST FILE ==="
+          cat > test.rbxlx <<'XML'
+          <roblox version="4">
+          <Item class="Workspace" referent="RBX00000000000000000000000000000001">
+          <Properties>
+          <string name="Name">Workspace</string>
+          </Properties>
+          </Item>
+          </roblox>
+          XML
+          if publish test.rbxlx; then
+            echo "MINIMAL TEST OK, main file is the problem"
+          else
+            echo "MINIMAL TEST ALSO FAILED"
+          fi
           exit 1
