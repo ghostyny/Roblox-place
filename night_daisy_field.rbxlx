@@ -1,0 +1,533 @@
+<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
+  <Meta name="ExplicitAutoJoints">true</Meta>
+  <Item class="Workspace" referent="RBX0">
+    <Properties>
+      <string name="Name">Workspace</string>
+    </Properties>
+    <Item class="Terrain" referent="RBX1">
+      <Properties>
+        <string name="Name">Terrain</string>
+      </Properties>
+    </Item>
+  </Item>
+  <Item class="Lighting" referent="RBX2">
+    <Properties>
+      <string name="Name">Lighting</string>
+      <token name="Technology">3</token>
+    </Properties>
+  </Item>
+  <Item class="ServerScriptService" referent="RBX3">
+    <Properties>
+      <string name="Name">ServerScriptService</string>
+    </Properties>
+    <Item class="Script" referent="RBX4">
+      <Properties>
+        <string name="Name">WorldBuilder</string>
+        <ProtectedString name="Source"><![CDATA[-- WorldBuilder: ночное ромашковое поле (синие сумерки, тучи, тёмная опушка)
+-- Всё строится кодом при запуске сервера. Настройки ниже можно менять.
+
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+local Terrain = Workspace.Terrain
+
+Players.CharacterAutoLoads = false -- включим, когда мир будет готов
+
+----------------------------------------------------------------
+-- НАСТРОЙКИ
+----------------------------------------------------------------
+local CLOCK_TIME = 19.6      -- время суток: 19.6 = синие сумерки, 22-23 = глубокая ночь
+local CLUSTERS = 55          -- сколько "полянок" ромашек
+local PER_CLUSTER = 45       -- ромашек в одной полянке
+local SCATTER = 700          -- одиночные ромашки вокруг
+local FIELD_RADIUS = 165     -- радиус поля с цветами
+local TREES = 170            -- деревья на горизонте
+local FLOWER_GLOW = true     -- лёгкое свечение цветов (как на фото)
+
+local POND = Vector2.new(75, 45) -- центр пруда (x, z)
+local POND_R = 22
+
+local rng = Random.new(1337)
+
+----------------------------------------------------------------
+-- ПОМОЩНИКИ
+----------------------------------------------------------------
+local function newPart(parent, props)
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.CastShadow = false
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	for k, v in pairs(props) do
+		p[k] = v
+	end
+	p.Parent = parent
+	return p
+end
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Include
+rayParams.FilterDescendantsInstances = { Terrain }
+
+local function ground(x, z)
+	local r = Workspace:Raycast(Vector3.new(x, 300, z), Vector3.new(0, -600, 0), rayParams)
+	if r then
+		return r.Position.Y, r.Material
+	end
+	return nil, nil
+end
+
+----------------------------------------------------------------
+-- ОСВЕЩЕНИЕ И АТМОСФЕРА
+----------------------------------------------------------------
+local function buildLighting()
+	for _, c in ipairs(Lighting:GetChildren()) do
+		c:Destroy()
+	end
+
+	Lighting.ClockTime = CLOCK_TIME
+	Lighting.Brightness = 0.7
+	Lighting.Ambient = Color3.fromRGB(26, 36, 78)
+	Lighting.OutdoorAmbient = Color3.fromRGB(48, 66, 128)
+	Lighting.ColorShift_Top = Color3.fromRGB(70, 100, 220)
+	Lighting.ColorShift_Bottom = Color3.fromRGB(10, 16, 40)
+	Lighting.EnvironmentDiffuseScale = 0.7
+	Lighting.EnvironmentSpecularScale = 0.5
+	Lighting.ExposureCompensation = 0.15
+	Lighting.GlobalShadows = true
+
+	local sky = Instance.new("Sky")
+	sky.SkyboxBk = ""
+	sky.SkyboxDn = ""
+	sky.SkyboxFt = ""
+	sky.SkyboxLf = ""
+	sky.SkyboxRt = ""
+	sky.SkyboxUp = ""
+	sky.StarCount = 2500
+	sky.CelestialBodiesShown = true
+	sky.MoonAngularSize = 12
+	sky.Parent = Lighting
+
+	local atm = Instance.new("Atmosphere")
+	atm.Density = 0.38
+	atm.Offset = 0.1
+	atm.Color = Color3.fromRGB(55, 85, 170)
+	atm.Decay = Color3.fromRGB(15, 25, 70)
+	atm.Glare = 0
+	atm.Haze = 2.2
+	atm.Parent = Lighting
+
+	local cc = Instance.new("ColorCorrectionEffect")
+	cc.TintColor = Color3.fromRGB(190, 210, 255)
+	cc.Saturation = 0.15
+	cc.Contrast = 0.1
+	cc.Brightness = -0.02
+	cc.Parent = Lighting
+
+	local bloom = Instance.new("BloomEffect")
+	bloom.Intensity = 0.5
+	bloom.Size = 28
+	bloom.Threshold = 0.85
+	bloom.Parent = Lighting
+
+	local dof = Instance.new("DepthOfFieldEffect")
+	dof.FarIntensity = 0.25
+	dof.FocusDistance = 80
+	dof.InFocusRadius = 40
+	dof.NearIntensity = 0
+	dof.Parent = Lighting
+
+	local rays = Instance.new("SunRaysEffect")
+	rays.Intensity = 0.05
+	rays.Spread = 0.5
+	rays.Parent = Lighting
+
+	-- тяжёлые синие тучи
+	local old = Terrain:FindFirstChildOfClass("Clouds")
+	if old then
+		old:Destroy()
+	end
+	local clouds = Instance.new("Clouds")
+	clouds.Cover = 0.75
+	clouds.Density = 0.8
+	clouds.Color = Color3.fromRGB(50, 80, 170)
+	clouds.Parent = Terrain
+end
+
+----------------------------------------------------------------
+-- ЗЕМЛЯ: поле, холмы, пруд
+----------------------------------------------------------------
+local function buildTerrain()
+	Terrain:Clear()
+
+	pcall(function()
+		Terrain.Decoration = true -- качающаяся трава
+	end)
+	pcall(function()
+		Terrain:SetMaterialColor(Enum.Material.Grass, Color3.fromRGB(30, 50, 34))
+		Terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(26, 32, 26))
+		Terrain:SetMaterialColor(Enum.Material.Mud, Color3.fromRGB(22, 26, 26))
+	end)
+	pcall(function()
+		Terrain.WaterColor = Color3.fromRGB(18, 36, 88)
+		Terrain.WaterTransparency = 0.8
+		Terrain.WaterReflectance = 0.9
+		Terrain.WaterWaveSize = 0.1
+		Terrain.WaterWaveSpeed = 4
+	end)
+
+	-- ровное основание (верх на y = 0)
+	Terrain:FillBlock(CFrame.new(0, -12, 0), Vector3.new(760, 24, 760), Enum.Material.Grass)
+
+	-- мягкие холмы вокруг поля
+	for _ = 1, 22 do
+		local ang = rng:NextNumber(0, math.pi * 2)
+		local dist = rng:NextNumber(55, 190)
+		local x, z = math.cos(ang) * dist, math.sin(ang) * dist
+		if (Vector2.new(x, z) - POND).Magnitude > 60 then
+			local r = rng:NextNumber(45, 95)
+			local h = rng:NextNumber(3, 9)
+			Terrain:FillBall(Vector3.new(x, h - r, z), r, Enum.Material.Grass)
+		end
+	end
+
+	-- дальняя гряда на горизонте
+	local n = 26
+	for i = 1, n do
+		local ang = (i / n) * math.pi * 2 + rng:NextNumber(-0.1, 0.1)
+		local dist = rng:NextNumber(270, 330)
+		local r = rng:NextNumber(90, 150)
+		local h = rng:NextNumber(14, 34)
+		Terrain:FillBall(Vector3.new(math.cos(ang) * dist, h - r, math.sin(ang) * dist), r, Enum.Material.Grass)
+	end
+
+	-- пруд
+	Terrain:FillCylinder(CFrame.new(POND.X, 0, POND.Y), 8, POND_R, Enum.Material.Air)
+	Terrain:FillCylinder(CFrame.new(POND.X, -2.5, POND.Y), 3, POND_R - 2, Enum.Material.Water)
+end
+
+----------------------------------------------------------------
+-- РОМАШКИ
+----------------------------------------------------------------
+local function buildDaisies()
+	local folder = Instance.new("Folder")
+	folder.Name = "Daisies"
+	folder.Parent = Workspace
+
+	local petalMat = FLOWER_GLOW and Enum.Material.Neon or Enum.Material.SmoothPlastic
+	local petalColor = FLOWER_GLOW and Color3.fromRGB(140, 175, 235) or Color3.fromRGB(215, 228, 255)
+
+	local count = 0
+	local function daisy(x, z)
+		if (Vector2.new(x, z) - POND).Magnitude < POND_R + 4 then
+			return
+		end
+		local y, mat = ground(x, z)
+		if not y or mat ~= Enum.Material.Grass then
+			return
+		end
+		local pos = Vector3.new(x, y + rng:NextNumber(1.2, 1.9), z)
+		local d = rng:NextNumber(0.7, 1.3)
+		local tilt = CFrame.Angles(rng:NextNumber(-0.4, 0.4), rng:NextNumber(0, math.pi * 2), rng:NextNumber(-0.4, 0.4))
+		local base = CFrame.new(pos) * tilt
+
+		newPart(folder, {
+			Name = "Petals",
+			Shape = Enum.PartType.Cylinder,
+			Size = Vector3.new(0.08, d, d),
+			CFrame = base * CFrame.Angles(0, 0, math.pi / 2),
+			Color = petalColor,
+			Material = petalMat,
+		})
+		newPart(folder, {
+			Name = "Center",
+			Shape = Enum.PartType.Ball,
+			Size = Vector3.new(d * 0.32, d * 0.32, d * 0.32),
+			CFrame = base * CFrame.new(0, 0.07, 0),
+			Color = Color3.fromRGB(210, 165, 50),
+			Material = Enum.Material.SmoothPlastic,
+		})
+
+		count += 1
+		if count % 80 == 0 then
+			task.wait()
+		end
+	end
+
+	-- густые полянки
+	for _ = 1, CLUSTERS do
+		local ang = rng:NextNumber(0, math.pi * 2)
+		local dist = FIELD_RADIUS * math.sqrt(rng:NextNumber())
+		local cx, cz = math.cos(ang) * dist, math.sin(ang) * dist
+		for _ = 1, PER_CLUSTER do
+			local ox = (rng:NextNumber(-1, 1) + rng:NextNumber(-1, 1)) * 9
+			local oz = (rng:NextNumber(-1, 1) + rng:NextNumber(-1, 1)) * 9
+			daisy(cx + ox, cz + oz)
+		end
+	end
+
+	-- одиночные
+	for _ = 1, SCATTER do
+		local ang = rng:NextNumber(0, math.pi * 2)
+		local dist = (FIELD_RADIUS - 30) * math.sqrt(rng:NextNumber())
+		daisy(math.cos(ang) * dist, math.sin(ang) * dist)
+	end
+end
+
+----------------------------------------------------------------
+-- ТЁМНАЯ ОПУШКА НА ГОРИЗОНТЕ (силуэты кипарисов)
+----------------------------------------------------------------
+local function buildTreeline()
+	local folder = Instance.new("Folder")
+	folder.Name = "Treeline"
+	folder.Parent = Workspace
+
+	for _ = 1, TREES do
+		local ang = rng:NextNumber(0, math.pi * 2)
+		local dist = rng:NextNumber(195, 345)
+		local x, z = math.cos(ang) * dist, math.sin(ang) * dist
+		local y = ground(x, z)
+		if y then
+			local h = rng:NextNumber(30, 75)
+			local w = h * rng:NextNumber(0.14, 0.24)
+			local tree = newPart(folder, {
+				Name = "Tree",
+				Size = Vector3.new(w, h, w),
+				CFrame = CFrame.new(x, y + h / 2 - 3, z),
+				Color = Color3.fromRGB(7, 12, 20),
+				Material = Enum.Material.SmoothPlastic,
+			})
+			local mesh = Instance.new("SpecialMesh")
+			mesh.MeshType = Enum.MeshType.Sphere
+			mesh.Parent = tree
+		end
+	end
+
+	-- пара одиноких деревьев поближе
+	for _, p in ipairs({ Vector2.new(-120, -90), Vector2.new(140, -110), Vector2.new(-150, 60) }) do
+		local y = ground(p.X, p.Y)
+		if y then
+			local h = rng:NextNumber(22, 32)
+			local tree = newPart(folder, {
+				Name = "LoneTree",
+				Size = Vector3.new(5, h, 5),
+				CFrame = CFrame.new(p.X, y + h / 2 - 2, p.Y),
+				Color = Color3.fromRGB(8, 14, 20),
+				Material = Enum.Material.SmoothPlastic,
+			})
+			local mesh = Instance.new("SpecialMesh")
+			mesh.MeshType = Enum.MeshType.Sphere
+			mesh.Parent = tree
+		end
+	end
+end
+
+----------------------------------------------------------------
+-- ФОНАРЬ, СКАМЕЙКА, СПАВН
+----------------------------------------------------------------
+local function buildProps()
+	local folder = Instance.new("Folder")
+	folder.Name = "Props"
+	folder.Parent = Workspace
+
+	-- фонарь
+	local lx, lz = 8, 10
+	local ly = ground(lx, lz) or 0
+	newPart(folder, {
+		Name = "LampPost",
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(8, 0.5, 0.5),
+		CFrame = CFrame.new(lx, ly + 4, lz) * CFrame.Angles(0, 0, math.pi / 2),
+		Color = Color3.fromRGB(20, 22, 28),
+		Material = Enum.Material.Metal,
+		CanCollide = true,
+	})
+	local bulb = newPart(folder, {
+		Name = "LampBulb",
+		Size = Vector3.new(1.2, 1.6, 1.2),
+		CFrame = CFrame.new(lx, ly + 8.6, lz),
+		Color = Color3.fromRGB(255, 200, 130),
+		Material = Enum.Material.Neon,
+	})
+	local light = Instance.new("PointLight")
+	light.Color = Color3.fromRGB(255, 190, 120)
+	light.Range = 30
+	light.Brightness = 2.2
+	light.Parent = bulb
+
+	-- скамейка, на которую можно сесть
+	local bx, bz = 2, 14
+	local by = ground(bx, bz) or 0
+	local yaw = CFrame.Angles(0, math.rad(200), 0)
+	local origin = CFrame.new(bx, by, bz) * yaw
+	local wood = Color3.fromRGB(58, 40, 28)
+
+	local seat = Instance.new("Seat")
+	seat.Name = "Bench"
+	seat.Anchored = true
+	seat.Size = Vector3.new(6, 0.4, 2)
+	seat.CFrame = origin * CFrame.new(0, 1.7, 0)
+	seat.Color = wood
+	seat.Material = Enum.Material.Wood
+	seat.TopSurface = Enum.SurfaceType.Smooth
+	seat.BottomSurface = Enum.SurfaceType.Smooth
+	seat.Parent = folder
+
+	newPart(folder, {
+		Name = "BenchBack",
+		Size = Vector3.new(6, 1.8, 0.3),
+		CFrame = origin * CFrame.new(0, 2.8, 0.9),
+		Color = wood,
+		Material = Enum.Material.Wood,
+		CanCollide = true,
+	})
+	for _, sx in ipairs({ -2.5, 2.5 }) do
+		newPart(folder, {
+			Name = "BenchLeg",
+			Size = Vector3.new(0.4, 1.6, 1.6),
+			CFrame = origin * CFrame.new(sx, 0.8, 0),
+			Color = wood,
+			Material = Enum.Material.Wood,
+			CanCollide = true,
+		})
+	end
+
+	-- спавн
+	local spawn = Instance.new("SpawnLocation")
+	spawn.Name = "Spawn"
+	spawn.Anchored = true
+	spawn.Neutral = true
+	spawn.Duration = 0
+	spawn.CanCollide = false
+	spawn.Transparency = 1
+	spawn.Size = Vector3.new(6, 1, 6)
+	spawn.CFrame = CFrame.new(-6, 0.6, 0) * CFrame.Angles(0, math.rad(-60), 0)
+	spawn.Parent = Workspace
+end
+
+----------------------------------------------------------------
+-- ЗАПУСК
+----------------------------------------------------------------
+buildLighting()
+buildTerrain()
+buildProps()
+
+Players.CharacterAutoLoads = true
+for _, plr in ipairs(Players:GetPlayers()) do
+	task.spawn(function()
+		plr:LoadCharacter()
+	end)
+end
+
+buildTreeline()
+buildDaisies()
+]]></ProtectedString>
+      </Properties>
+    </Item>
+  </Item>
+  <Item class="StarterPlayer" referent="RBX5">
+    <Properties>
+      <string name="Name">StarterPlayer</string>
+    </Properties>
+    <Item class="StarterPlayerScripts" referent="RBX6">
+      <Properties>
+        <string name="Name">StarterPlayerScripts</string>
+      </Properties>
+    <Item class="LocalScript" referent="RBX7">
+      <Properties>
+        <string name="Name">ClientFX</string>
+        <ProtectedString name="Source"><![CDATA[-- ClientFX: светлячки, пыльца и (по желанию) фоновый звук ветра/сверчков
+
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+local Workspace = game:GetService("Workspace")
+
+-- Вставь сюда ID звука (например "rbxassetid://123456"), если хочешь фоновую атмосферу
+local AMBIENT_SOUND_ID = ""
+
+local cam = Workspace.CurrentCamera or Workspace:WaitForChild("Camera")
+
+local holder = Instance.new("Part")
+holder.Name = "AtmosphereEmitter"
+holder.Anchored = true
+holder.CanCollide = false
+holder.CanQuery = false
+holder.CanTouch = false
+holder.CastShadow = false
+holder.Transparency = 1
+holder.Size = Vector3.new(140, 18, 140)
+holder.Parent = cam
+
+-- светлячки
+local fireflies = Instance.new("ParticleEmitter")
+fireflies.Name = "Fireflies"
+fireflies.Shape = Enum.ParticleEmitterShape.Box
+fireflies.ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume
+fireflies.Rate = 22
+fireflies.Lifetime = NumberRange.new(6, 10)
+fireflies.Speed = NumberRange.new(0.3, 1.2)
+fireflies.SpreadAngle = Vector2.new(180, 180)
+fireflies.Acceleration = Vector3.new(0.3, 0.2, 0)
+fireflies.LightEmission = 1
+fireflies.LightInfluence = 0
+fireflies.Color = ColorSequence.new(Color3.fromRGB(190, 240, 255))
+fireflies.Size = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 0),
+	NumberSequenceKeypoint.new(0.2, 0.35),
+	NumberSequenceKeypoint.new(0.8, 0.35),
+	NumberSequenceKeypoint.new(1, 0),
+})
+fireflies.Transparency = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 1),
+	NumberSequenceKeypoint.new(0.2, 0.2),
+	NumberSequenceKeypoint.new(0.8, 0.2),
+	NumberSequenceKeypoint.new(1, 1),
+})
+fireflies.Parent = holder
+
+-- пыльца, которую несёт ветер
+local pollen = Instance.new("ParticleEmitter")
+pollen.Name = "Pollen"
+pollen.Shape = Enum.ParticleEmitterShape.Box
+pollen.ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume
+pollen.Rate = 40
+pollen.Lifetime = NumberRange.new(5, 8)
+pollen.Speed = NumberRange.new(0, 0.5)
+pollen.Acceleration = Vector3.new(4, 0.4, 1.5)
+pollen.LightEmission = 0.6
+pollen.LightInfluence = 0.2
+pollen.Color = ColorSequence.new(Color3.fromRGB(200, 215, 255))
+pollen.Size = NumberSequence.new(0.08)
+pollen.Transparency = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 1),
+	NumberSequenceKeypoint.new(0.2, 0.4),
+	NumberSequenceKeypoint.new(0.8, 0.4),
+	NumberSequenceKeypoint.new(1, 1),
+})
+pollen.Parent = holder
+
+RunService.RenderStepped:Connect(function()
+	local c = Workspace.CurrentCamera
+	if c then
+		holder.CFrame = CFrame.new(c.CFrame.Position - Vector3.new(0, 3, 0))
+	end
+end)
+
+if AMBIENT_SOUND_ID ~= "" then
+	local s = Instance.new("Sound")
+	s.Name = "Ambient"
+	s.SoundId = AMBIENT_SOUND_ID
+	s.Looped = true
+	s.Volume = 0.5
+	s.Parent = SoundService
+	s:Play()
+end
+]]></ProtectedString>
+      </Properties>
+    </Item>
+    </Item>
+  </Item>
+</roblox>
