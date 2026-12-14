@@ -16,13 +16,17 @@ jobs:
           ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
           PLACE_ID: ${{ secrets.PLACE_ID }}
         run: |
-          RESP=$(curl -sS --fail-with-body -X PATCH \
+          echo "PLACE_ID length: ${#PLACE_ID}"
+          CODE=$(curl -sS -o resp.txt -w "%{http_code}" -X PATCH \
             "https://apis.roblox.com/assets/v1/assets/${PLACE_ID}" \
             -H "x-api-key: ${ROBLOX_API_KEY}" \
             --form "request={\"assetId\": ${PLACE_ID}, \"assetType\": \"Place\", \"published\": true}" \
             --form "fileContent=@night_daisy_field.rbxlx;type=application/xml")
-          echo "$RESP"
-          OP=$(echo "$RESP" | sed -n 's/.*"path": *"operations\/\([^"]*\)".*/\1/p')
+          echo "HTTP $CODE"
+          cat resp.txt
+          echo
+          [ "$CODE" = "200" ] || exit 1
+          OP=$(sed -n 's/.*"path": *"operations\/\([^"]*\)".*/\1/p' resp.txt)
           for i in $(seq 1 20); do
             sleep 3
             R=$(curl -sS "https://apis.roblox.com/assets/v1/operations/${OP}" -H "x-api-key: ${ROBLOX_API_KEY}")
