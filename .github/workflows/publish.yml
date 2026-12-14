@@ -5,24 +5,30 @@ on:
   push:
     paths:
       - "night_daisy_field.rbxlx"
+      - "build_place.py"
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Publish to Roblox
+      - name: Build and publish
         env:
           ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
           PLACE_ID: ${{ secrets.PLACE_ID }}
         run: |
+          python3 build_place.py
+          ls -l place_*
+
           publish() {
             F="$1"
+            T="$2"
+            echo "=== TRY $F ==="
             CODE=$(curl -sS -o resp.txt -w "%{http_code}" -X PATCH \
               "https://apis.roblox.com/assets/v1/assets/${PLACE_ID}" \
               -H "x-api-key: ${ROBLOX_API_KEY}" \
               --form "request={\"assetId\": ${PLACE_ID}, \"assetType\": \"Place\", \"published\": true}" \
-              --form "fileContent=@${F};type=application/xml")
+              --form "fileContent=@${F};type=${T}")
             echo "HTTP $CODE"
             cat resp.txt
             echo
@@ -40,30 +46,8 @@ jobs:
             return 1
           }
 
-          echo "=== FILE INFO ==="
-          ls -l night_daisy_field.rbxlx
-          md5sum night_daisy_field.rbxlx
-          head -c 300 night_daisy_field.rbxlx
-          echo
-          echo "=== MAIN FILE ==="
-          if publish night_daisy_field.rbxlx; then
-            echo "MAIN FILE PUBLISHED OK"
-            exit 0
-          fi
-
-          echo "=== MAIN FAILED, TRYING MINIMAL TEST FILE ==="
-          cat > test.rbxlx <<'XML'
-          <roblox version="4">
-          <Item class="Workspace" referent="RBX00000000000000000000000000000001">
-          <Properties>
-          <string name="Name">Workspace</string>
-          </Properties>
-          </Item>
-          </roblox>
-          XML
-          if publish test.rbxlx; then
-            echo "MINIMAL TEST OK, main file is the problem"
-          else
-            echo "MINIMAL TEST ALSO FAILED"
-          fi
+          if publish place_bin_full.rbxl application/octet-stream; then echo "RESULT: OK bin_full"; exit 0; fi
+          if publish place_xml_full.rbxlx application/xml; then echo "RESULT: OK xml_full"; exit 0; fi
+          if publish place_bin_min.rbxl application/octet-stream; then echo "RESULT: OK bin_min (only empty place)"; exit 0; fi
+          echo "RESULT: ALL FAILED"
           exit 1
